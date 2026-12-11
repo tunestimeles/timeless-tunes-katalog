@@ -35,9 +35,19 @@ input,textarea,select{font:inherit;border:1px solid #dce4de;border-radius:10px;p
 <div class="field full"><label>Foto produk (bisa pilih beberapa)</label><input id="pimages" type="file" accept="image/*" multiple><div class="status" id="existingPhotos"></div></div>
 <div class="field full"><button class="green" type="submit">Simpan produk</button></div></form><div class="status" id="editStatus"></div></div></div>
 <script type="module">
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY, STORE_NAME, WHATSAPP_NUMBER } from './config.js';
-const configured=SUPABASE_URL.startsWith('https://') && SUPABASE_ANON_KEY.length>20;
+let createClient=null, SUPABASE_URL='', SUPABASE_ANON_KEY='', STORE_NAME='Katalog Produk', WHATSAPP_NUMBER='', bootError='';
+try {
+  const cfg = await import('./config.js');
+  SUPABASE_URL = cfg.SUPABASE_URL || '';
+  SUPABASE_ANON_KEY = cfg.SUPABASE_ANON_KEY || '';
+  STORE_NAME = cfg.STORE_NAME || 'Katalog Produk';
+  WHATSAPP_NUMBER = cfg.WHATSAPP_NUMBER || '';
+  let lib;
+  try { lib = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm'); }
+  catch (firstError) { lib = await import('https://esm.sh/@supabase/supabase-js@2'); }
+  createClient = lib.createClient;
+} catch (e) { bootError = e?.message || String(e); }
+const configured=!!createClient && SUPABASE_URL.startsWith('https://') && SUPABASE_ANON_KEY.length>20;
 const supabase=configured?createClient(SUPABASE_URL,SUPABASE_ANON_KEY):null;
 let products=[],mode='normal',current=null,selectedPhoto=0,session=null,selectedVariant=0,editVariants=[];
 const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -47,8 +57,8 @@ function notice(msg){$('loginStatus').textContent=msg}
 function normalize(p){return {...p,photos:Array.isArray(p.photos)?p.photos:[],variants:Array.isArray(p.variants)?p.variants:[]}}
 function variantPrice(p,idx=0){const v=p.variants?.[idx];return v?(mode==='normal'?v.normal_price:v.reseller_price):(mode==='normal'?p.normal_price:p.reseller_price)}
 function lowestVariantPrice(p){const vals=(p.variants||[]).map(v=>Number(mode==='normal'?v.normal_price:v.reseller_price)).filter(n=>Number.isFinite(n)&&n>0);return vals.length?Math.min(...vals):variantPrice(p)}
-async function loadProducts(){if(!configured){$('count').textContent='Website perlu dikonfigurasi terlebih dahulu.';$('grid').innerHTML='<div class="empty">Hubungkan website ke project Supabase dengan mengisi file config.js. Lihat README untuk panduan pemasangan.</div>';return}
-const {data,error}=await supabase.from('products').select('*').order('sort_order',{ascending:true}).order('name',{ascending:true});
+async function loadProducts(){if(bootError){$('count').textContent='Aplikasi gagal memulai';$('grid').innerHTML='<div class="empty">Gagal memuat modul aplikasi: '+esc(bootError)+'. Periksa koneksi internet lalu muat ulang halaman.</div>';return}if(!configured){$('count').textContent='Website perlu dikonfigurasi terlebih dahulu.';$('grid').innerHTML='<div class="empty">Hubungkan website ke project Supabase dengan mengisi file config.js. Lihat README untuk panduan pemasangan.</div>';return}
+let result;try{result=await Promise.race([supabase.from('products').select('*').order('sort_order',{ascending:true}).order('name',{ascending:true}),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Koneksi ke database terlalu lama. Periksa internet dan pengaturan Supabase.')),15000))]);}catch(e){$('count').textContent='Koneksi katalog bermasalah';$('grid').innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}const {data,error}=result;
 if(error){$('count').textContent='Gagal memuat katalog';$('grid').innerHTML='<div class="empty">'+esc(error.message)+'</div>';return}
 products=(data||[]).map(normalize);fillCategories();render()}
 function fillCategories(){const cats=[...new Set(products.map(p=>(p.category||'').split('/').slice(0,2).join('/')).filter(Boolean))].sort();$('category').innerHTML='<option value="">Semua kategori</option>'+cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
@@ -60,7 +70,7 @@ function openDetail(id){current=products.find(p=>String(p.id)===String(id));if(!
 function selectPhoto(i){selectedPhoto=i;$('big').src=current.photos[i];document.querySelectorAll('#thumbs img').forEach((e,j)=>e.classList.toggle('sel',j===i))}
 async function downloadAll(){if(!current)return;for(let i=0;i<current.photos.length;i++){const url=current.photos[i];try{const res=await fetch(url);const blob=await res.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(current.name.slice(0,35)+'-'+(i+1)+'.jpg');a.click();URL.revokeObjectURL(a.href)}catch{window.open(url,'_blank')}}}
 async function checkSession(){if(!supabase)return;const {data}=await supabase.auth.getSession();session=data.session;$('adminBtn').textContent=session?'Dashboard pemilik':'Masuk pemilik';}
-function openLogin(){if(session){openAdmin()}else{modal('login')}}
+function openLogin(){if(bootError){alert('Aplikasi belum berhasil dimulai: '+bootError);return}if(!configured){alert('Konfigurasi Supabase belum terbaca. Periksa config.js.');return}if(session){openAdmin()}else{modal('login')}}
 async function openAdmin(){if(!session){modal('login');return}$('ownerEmail').textContent=session.user.email||'Pemilik';modal('admin');renderAdmin()}
 function renderAdmin(){const q=($('adminSearch').value||'').toLowerCase();$('adminlist').innerHTML=products.filter(p=>(p.name||'').toLowerCase().includes(q)).map(p=>`<div class="adminrow"><img src="${esc(p.photos[0]||'')}"><div class="rowname"><b>${esc(p.name)}</b><div class="sub">${(p.photos||[]).length} foto · ${(p.variants||[]).length} variasi · ${esc(p.id)}</div></div><div class="small"><div class="status">Normal</div><b>${money(p.normal_price)}</b></div><div class="small"><div class="status">Reseller</div><b>${money(p.reseller_price)}</b></div><div class="rowactions"><button class="light" data-edit="${esc(p.id)}">Edit</button> <button class="danger" data-delete="${esc(p.id)}">Hapus</button></div></div>`).join('')||'<div class="empty">Belum ada produk.</div>'}
 function editProduct(p=null){$('productForm').reset();$('pid').value=p?.id||'';$('editTitle').textContent=p?'Edit produk':'Tambah produk';$('pname').value=p?.name||'';$('pcat').value=p?.category||'';$('pnormal').value=p?.normal_price??'';$('preseller').value=p?.reseller_price??'';$('pdesc').value=p?.description||'';$('existingPhotos').textContent=p?`Foto saat ini: ${(p.photos||[]).length}. Foto baru akan ditambahkan ke galeri.`:'';editVariants=(p?.variants||[]).map(v=>({...v}));renderVariantEditor();modal('edit')}
@@ -72,4 +82,11 @@ const row={id,name:$('pname').value.trim(),category:$('pcat').value.trim(),norma
 const {error}=await supabase.from('products').upsert(row);if(error){$('editStatus').textContent='Gagal menyimpan: '+error.message;return}modal('edit',false);await loadProducts();renderAdmin()}
 async function deleteProduct(id){if(!confirm('Hapus produk ini dari katalog?'))return;const {error}=await supabase.from('products').delete().eq('id',id);if(error)alert(error.message);else{await loadProducts();renderAdmin()}}
 async function seedProducts(){if(!confirm('Impor 34 produk awal dari file data yang disertakan? Produk dengan ID sama akan diperbarui. Harga yang sudah ada tetap akan kosong bila belum diisi.'))return;const res=await fetch('./products-seed.json');const rows=await res.json();const {error}=await supabase.from('products').upsert(rows,{onConflict:'id'});if(error)alert(error.message);else{await loadProducts();renderAdmin();alert('Data produk awal berhasil diimpor.')}}
-$('brand').textContent=STORE_NAME||'Katalog Produk';$('addVariantBtn').onclick=()=>{readVariantEditor();editVariants.push({name:'',normal_price:null,reseller_price:null});renderVariantEditor()};$('detailVariant
+$('brand').textContent=STORE_NAME||'Katalog Produk';$('addVariantBtn').onclick=()=>{readVariantEditor();editVariants.push({name:'',normal_price:null,reseller_price:null});renderVariantEditor()};$('detailVariant').onchange=()=>{selectedVariant=Number($('detailVariant').value);updateDetailPrice()};
+$('normalTab').onclick=()=>setMode('normal');$('resellerTab').onclick=()=>setMode('reseller');$('search').oninput=render;$('category').onchange=render;
+$('adminBtn').onclick=openLogin;$('downloadBtn').onclick=downloadAll;$('addBtn').onclick=()=>editProduct();$('adminSearch').oninput=renderAdmin;$('seedBtn').onclick=seedProducts;$('productForm').onsubmit=saveProduct;
+$('loginForm').onsubmit=async e=>{e.preventDefault();notice('Memeriksa akun...');const {data,error}=await supabase.auth.signInWithPassword({email:$('email').value,password:$('password').value});if(error){notice('Login gagal: '+error.message);return}session=data.session;modal('login',false);await openAdmin();$('adminBtn').textContent='Dashboard pemilik'};
+$('logoutBtn').onclick=async()=>{await supabase.auth.signOut();session=null;modal('admin',false);$('adminBtn').textContent='Masuk pemilik'};
+document.addEventListener('click',e=>{const d=e.target.closest('[data-detail]');if(d)openDetail(d.dataset.detail);const ph=e.target.closest('[data-photo]');if(ph)selectPhoto(Number(ph.dataset.photo));const ed=e.target.closest('[data-edit]');if(ed)editProduct(products.find(p=>String(p.id)===ed.dataset.edit));const del=e.target.closest('[data-delete]');if(del)deleteProduct(del.dataset.delete);const vr=e.target.closest('[data-vremove]');if(vr){readVariantEditor();editVariants.splice(Number(vr.dataset.vremove),1);renderVariantEditor()}const close=e.target.closest('[data-close]');if(close)modal(close.dataset.close,false)});
+if(configured){await checkSession();await loadProducts();supabase.auth.onAuthStateChange((_event,s)=>{session=s;$('adminBtn').textContent=session?'Dashboard pemilik':'Masuk pemilik'})}else{await loadProducts()}
+</script></body></html>
