@@ -12,26 +12,38 @@ Kategori: ${product.category || "Alat musik"}
 Deskripsi: ${product.description || "Tidak ada deskripsi."}
 
 Aturan:
-- Caption menarik, natural, dan tidak berlebihan.
+- Caption menarik dan natural.
 - Jangan mencantumkan harga atau diskon.
-- Jangan mengarang spesifikasi produk.
+- Jangan mengarang spesifikasi.
 - Ajak pembaca melihat katalog Timeless Tunes.
 - Sertakan 5 sampai 8 hashtag relevan.
 - Hasil hanya caption.
 `;
 
   const result = await env.AI.run(MODEL, {
-    prompt,
+    messages: [
+      {
+        role: "user",
+        content: prompt
+      }
+    ],
+    chat_template_kwargs: {
+      enable_thinking: false
+    },
     max_tokens: 350
   });
 
-  const caption = result.response?.trim();
+  const caption =
+    result.response ||
+    result.choices?.[0]?.message?.content ||
+    "";
 
-  if (!caption) {
-    throw new Error("AI tidak menghasilkan caption.");
+  if (typeof caption !== "string" || !caption.trim()) {
+    console.error("Respons AI kosong atau tidak dikenal:", JSON.stringify(result));
+    throw new Error("AI tidak menghasilkan teks caption. Periksa log Worker.");
   }
 
-  return caption.slice(0, 950);
+  return caption.trim().slice(0, 950);
 }
 
 async function sendTelegramDraft(env, product) {
@@ -53,8 +65,7 @@ async function sendTelegramDraft(env, product) {
       body: JSON.stringify({
         chat_id: env.TELEGRAM_CHAT_ID,
         photo: product.photos[0],
-        caption:
-          `DRAF KONTEN TIMELESS TUNES\n\n${product.name}\n\n${caption}\n\nFoto asli dari katalog.`
+        caption: `DRAF KONTEN TIMELESS TUNES\n\n${product.name}\n\n${caption}\n\nFoto asli dari katalog.`
       })
     }
   );
@@ -80,7 +91,6 @@ async function makeDailyDraft(env) {
   }
 
   const catalog = await response.json();
-
   const products = (catalog.products || []).filter(
     p => Array.isArray(p.photos) && p.photos.length > 0
   );
@@ -106,10 +116,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/") {
-      return new Response(
-        "Timeless Tunes Content Worker aktif.",
-        { headers: { "Content-Type": "text/plain; charset=utf-8" } }
-      );
+      return new Response("Timeless Tunes Content Worker aktif.");
     }
 
     if (request.method === "POST" && url.pathname === "/test") {
