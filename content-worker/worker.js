@@ -1,25 +1,26 @@
 
 const CATALOG_URL = "https://timeless-tunes-katalog.pages.dev/api/catalog";
 const TELEGRAM_API = "https://api.telegram.org";
+const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
 async function createCaption(env, product) {
   const prompt = `
-Buat caption media sosial berbahasa Indonesia untuk brand Timeless Tunes.
+Buat caption media sosial berbahasa Indonesia untuk Timeless Tunes.
 
 Nama produk: ${product.name}
 Kategori: ${product.category || "Alat musik"}
-Deskripsi katalog: ${product.description || "Tidak ada deskripsi tambahan."}
+Deskripsi: ${product.description || "Tidak ada deskripsi."}
 
-Ketentuan:
-- Buat caption promosi yang menarik, natural, dan tidak berlebihan.
+Aturan:
+- Caption menarik, natural, dan tidak berlebihan.
 - Jangan mencantumkan harga atau diskon.
-- Jangan mengarang bahan, ukuran, manfaat, atau spesifikasi yang tidak tersedia.
-- Ajak pembaca melihat katalog atau menghubungi Timeless Tunes.
-- Sertakan 5 sampai 8 hashtag yang relevan.
-- Hasil hanya caption, tanpa penjelasan tambahan.
+- Jangan mengarang spesifikasi produk.
+- Ajak pembaca melihat katalog Timeless Tunes.
+- Sertakan 5 sampai 8 hashtag relevan.
+- Hasil hanya caption.
 `;
 
-  const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+  const result = await env.AI.run(MODEL, {
     prompt,
     max_tokens: 350
   });
@@ -35,10 +36,10 @@ Ketentuan:
 
 async function sendTelegramDraft(env, product) {
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
-    throw new Error("Secret Telegram belum lengkap.");
+    throw new Error("Konfigurasi Telegram belum lengkap.");
   }
 
-  if (!product.photos || product.photos.length === 0) {
+  if (!product.photos?.length) {
     throw new Error("Produk tidak memiliki foto asli.");
   }
 
@@ -52,53 +53,39 @@ async function sendTelegramDraft(env, product) {
       body: JSON.stringify({
         chat_id: env.TELEGRAM_CHAT_ID,
         photo: product.photos[0],
-        caption: `DRAF KONTEN TIMELESS TUNES\n\n${product.name}\n\n${caption}\n\nFoto: foto asli dari katalog.`,
-      }),
+        caption:
+          `DRAF KONTEN TIMELESS TUNES\n\n${product.name}\n\n${caption}\n\nFoto asli dari katalog.`
+      })
     }
   );
 
   const result = await response.json();
 
   if (!response.ok || !result.ok) {
-    throw new Error("Telegram gagal mengirim foto: " +
-      (result.description || response.status));
+    throw new Error("Telegram gagal: " + (result.description || response.status));
   }
-
-  return true;
 }
 
 async function makeDailyDraft(env) {
-  if (!env.AI) {
-    throw new Error("Workers AI binding bernama AI belum dipasang.");
-  }
+  if (!env.AI) throw new Error("Binding AI belum dipasang.");
+  if (!env.TIMELESS_CONTENT) throw new Error("Binding TIMELESS_CONTENT belum dipasang.");
 
-  if (!env.TIMELESS_CONTENT) {
-    throw new Error("KV binding TIMELESS_CONTENT belum terpasang.");
-  }
-
-  const catalogResponse = await fetch(CATALOG_URL, {
-    headers: { "Accept": "application/json" },
+  const response = await fetch(CATALOG_URL, {
+    headers: { Accept: "application/json" },
     cf: { cacheTtl: 0 }
   });
 
-  if (!catalogResponse.ok) {
-    throw new Error("Gagal mengambil katalog: " + catalogResponse.status);
+  if (!response.ok) {
+    throw new Error("Gagal mengambil katalog: " + response.status);
   }
 
-  const catalog = await catalogResponse.json();
+  const catalog = await response.json();
 
-  if (!Array.isArray(catalog.products) || catalog.products.length === 0) {
-    throw new Error("Produk katalog tidak ditemukan.");
-  }
-
-  // Hanya pilih produk yang memiliki foto asli.
-  const products = catalog.products.filter(
-    product => Array.isArray(product.photos) && product.photos.length > 0
+  const products = (catalog.products || []).filter(
+    p => Array.isArray(p.photos) && p.photos.length > 0
   );
 
-  if (products.length === 0) {
-    throw new Error("Tidak ada produk dengan foto.");
-  }
+  if (!products.length) throw new Error("Tidak ada produk dengan foto.");
 
   const savedIndex = await env.TIMELESS_CONTENT.get("NEXT_PRODUCT_INDEX");
   const index = Number(savedIndex || 0) % products.length;
@@ -106,11 +93,9 @@ async function makeDailyDraft(env) {
 
   await sendTelegramDraft(env, product);
 
-  // Pindah ke produk berikutnya setelah pengiriman berhasil.
-  const nextIndex = (index + 1) % products.length;
   await env.TIMELESS_CONTENT.put(
     "NEXT_PRODUCT_INDEX",
-    String(nextIndex)
+    String((index + 1) % products.length)
   );
 
   return product.name;
@@ -120,14 +105,14 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (request.method === "GET") {
+    if (request.method === "GET" && url.pathname === "/") {
       return new Response(
-        "Timeless Tunes Content Worker aktif. Draf dikirim melalui Telegram.",
+        "Timeless Tunes Content Worker aktif.",
         { headers: { "Content-Type": "text/plain; charset=utf-8" } }
       );
     }
 
-    if (url.pathname === "/test" && request.method === "POST") {
+    if (request.method === "POST" && url.pathname === "/test") {
       if (!env.TELEGRAM_TEST_KEY) {
         return new Response("Secret TELEGRAM_TEST_KEY belum dipasang.", {
           status: 500
@@ -135,9 +120,8 @@ export default {
       }
 
       const form = await request.formData();
-      const key = form.get("key");
 
-      if (key !== env.TELEGRAM_TEST_KEY) {
+      if (form.get("key") !== env.TELEGRAM_TEST_KEY) {
         return new Response("Kunci pengujian salah.", { status: 403 });
       }
 
@@ -154,12 +138,7 @@ export default {
   },
 
   async scheduled(controller, env, ctx) {
-    // Hanya jalankan jadwal pukul 08.00 WIB (01.00 UTC).
-    // Jadwal lama pukul 00.00 WIB akan diabaikan.
-    if (controller.cron !== "0 1 * * *") {
-      console.log("Jadwal ini dilewati:", controller.cron);
-      return;
-    }
+    if (controller.cron !== "0 1 * * *") return;
 
     ctx.waitUntil(
       makeDailyDraft(env).catch(error => {
